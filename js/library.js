@@ -2,6 +2,7 @@
 // annotations flattened in.
 
 import { openPdf, readMeta, readOutline, renderPageToCanvas, canvasToBlob, TONE_V } from './pdfdoc.js';
+import { NUMS, pdfNames } from './text.js';
 import { chooseLook } from './textures.js';
 import { bookDims } from './book3d.js';
 import { strokePolygons, strokeLook } from './ink.js';
@@ -9,6 +10,7 @@ import { fromFor, realPage, startOf } from './leaves.js';
 import { readsLeft, turnAround } from './turned.js';
 import * as store from './store.js';
 import { COVER_V, analyseCover, coverCut, judgeCover } from './cover.js';
+import { loadPdf } from './pdfcrypt.js';
 import { coverOf, isText, newChoice, printOf, saidOf, typeset } from './textbook.js';
 
 function newId() {
@@ -102,6 +104,7 @@ export async function importFiles(files, existing, onProgress, { shelf = null, s
       if (analysis.text) meta.cut = 1; // (should you want it on the outside, it is still there to read)
       else if (look.coverMode === 'image') meta.cut = await coverCut(doc).catch(() => undefined);
       if (fromFor(meta) > 1) meta.from = fromFor(meta);
+      await namePages(meta, doc);
       if ((about && about.rtl) || (await readsLeft(doc))) turnAround(meta);
       await store.addBook(meta, new Blob([buf], { type: 'application/pdf' }), coverBlob);
       known.add(fp);
@@ -127,6 +130,12 @@ async function cameFrom(meta, about) {
 }
 
 const isPdf = (f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name);
+
+/** What the file itself calls its pages; where it doesn't say, the numbers printed on them are read when it's opened (words.js). */
+async function namePages(meta, doc) {
+  const labels = await pdfNames(doc);
+  if (labels) meta.nums = { v: NUMS, labels };
+}
 
 /** A text or an EPUB becomes a book: → { meta, pdf, cover (Blobs), made (what it is kept with) }. */
 async function makeBook(file, buf, fingerprint, step) {
@@ -172,6 +181,7 @@ async function makeBook(file, buf, fingerprint, step) {
       ...(made.rtl ? { rtl: true } : {}),
     };
     meta.spread = startOf(meta);
+    await namePages(meta, doc);
     return { meta, pdf, cover: coverBlob, made: { src, srcName: file.name, map: made.map } };
   } finally {
     doc.destroy();
@@ -274,14 +284,15 @@ function boxToPdf(u, v, page, boxAspect) {
 }
 
 export async function exportAnnotated(meta) {
-  const { PDFDocument, PDFName, ReadingDirection, rgb, BlendMode } = await import('../vendor/pdf-lib/pdf-lib.esm.min.js');
+  const lib = await import('../vendor/pdf-lib/pdf-lib.esm.min.js');
+  const { PDFName, ReadingDirection, rgb, BlendMode } = lib;
   const blob = await store.getFile(meta.id);
   if (!blob) throw new Error('The PDF file is missing.');
   const bytes = await blob.arrayBuffer();
   const marks = await store.getMarks(meta.id);
   const d = bookDims(meta.pages, meta.aspect);
   const boxAspect = d.Wp / d.Hp;
-  const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  const pdf = await loadPdf(lib, bytes);
   let count = 0;
   for (const [pageNum, strokes] of marks) {
     const own = realPage(meta, pageNum);
