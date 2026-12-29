@@ -323,7 +323,7 @@ function readColumns(items, styles, vp, place) {
 
 const OURS = /[\p{Script=Hebrew}\p{Script=Arabic}]/u;
 const LETTER = /[\p{L}\p{M}\p{N}\p{Sk}'’ʼ\u00ad]/u;
-const ONE = /[\u3400-\u9fff\uf900-\ufaff\ud840-\udfff]/;
+const ONE = /[\u3400-\u9fff\uf900-\ufaff\ud840-\ud888\udc00-\udfff\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]/; // (Chinese; Thai, Lao, Burmese and Khmer)
 let words = null; // (which Chinese signs make a word, where the browser knows)
 
 /** The letter at a spot of the page: { line, i } (i between a line's a and b), or null further from any line than `slack` line heights. */

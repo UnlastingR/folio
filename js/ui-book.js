@@ -18,10 +18,19 @@ export class BookUI {
     $('find-next').addEventListener('click', () => this.app.reader.nextFind(1));
     $('find-end').addEventListener('click', () => this.app.reader.endSearch());
     $('find-what').addEventListener('click', () => this.openSearch());
+    this.pickedIn = this.app.reader; // whose words the small bar is for: your book's or the lexicon's
+    $('lexicon-bar').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.word) this.app.lexicon.other(+b.dataset.word);
+      else if (b.dataset.act === 'others') this.otherDicts(b);
+      else this.app.lexicon.back();
+    });
     $('picked').addEventListener('click', (e) => {
       const b = e.target.closest('button');
-      const r = this.app.reader;
+      const r = this.pickedIn;
       if (!b || !(r.picked || r.lit)) return;
+      if (b.dataset.act === 'lexicon') return this.lookUpWord(b);
       if (b.dataset.dye === 'none') return r.dye(null);
       if (b.dataset.dye) {
         const i = MARKER_COLORS.indexOf(r.lit.dye);
@@ -37,8 +46,26 @@ export class BookUI {
     });
   }
 
+  /** Over the dictionary: the way back, the other words a form may be of, and other dictionaries, if there are any here. null: nothing. */
+  lexiconBar(at) {
+    const el = $('lexicon-bar');
+    this.hideDicts();
+    el.hidden = !at || (at.words.length < 2 && !at.back && !at.others);
+    if (el.hidden) return;
+    el.innerHTML = (at.back ? `<button type="button" class="ib" data-back>${ICON.left}</button>` : '') + (at.words.length > 1 ? at.words.map((w, i) => `<button type="button" data-word="${i}" aria-pressed="${i === at.i}" lang="${at.lang}">${esc(w)}</button>`).join('') : '') + (at.others ? `<button type="button" class="ib" data-act="others">${ICON.shelf}</button>` : '');
+    const others = el.querySelector('[data-act="others"]');
+    if (others) nameIt(others, 'Another dictionary');
+    const back = el.querySelector('[data-back]');
+    if (back) nameIt(back, 'Back');
+    const { x, y, w, h } = at.part;
+    // (beside the column, not on it: next to your book, or in the margin)
+    const side = at.from === 'left' ? x + w - el.offsetWidth - 2 : at.from === 'right' ? x + 2 : x + 8;
+    el.style.left = `${Math.round(clamp(side, 8, window.innerWidth - el.offsetWidth - 8))}px`;
+    el.style.top = `${Math.round(y + h - el.offsetHeight - 10)}px`;
+  }
+
   copyPicked() {
-    const r = this.app.reader;
+    const r = this.pickedIn;
     this.copy(r.lit ? r.litText() : r.pickedText()).then((ok) => ok && r.dropPicked());
   }
 
@@ -352,12 +379,19 @@ export class BookUI {
   }
 
   // ------------------------------------------------------------------ words picked up
-  showPicked() {
+  showPicked(from = this.app.reader) {
     const el = $('picked');
+    this.pickedIn = from;
+    const own = from === this.app.reader;
     // words: to copy, to highlight, to look for. A highlight: to copy, in another colour, to the bin; in the margin beside it
-    const { lit } = this.app.reader;
+    const { lit } = from;
     el.classList.toggle('beside', !!lit);
-    for (const b of el.children) b.hidden = b.dataset.act !== 'copy' && !!lit !== !!b.dataset.dye;
+    for (const b of el.children) b.hidden = b.dataset.act !== 'copy' && (!own || !!lit !== !!b.dataset.dye);
+    if (own && !lit) {
+      const word = from.pickedWord();
+      el.querySelector('[data-act="lexicon"]').hidden = !this.app.lexicon.knows(word);
+      this.app.lexicon.warm(word, from.pickedAround()).catch(() => {});
+    }
     if (lit) el.querySelector('[data-dye="next"] .dot').style.background = lit.dye.ui;
     for (const b of el.querySelectorAll('[data-mark]')) {
       const c = inkSettings.markerColor(b.dataset.mark);
@@ -370,6 +404,7 @@ export class BookUI {
   }
 
   hidePicked() {
+    this.hideDicts();
     $('picked').hidden = true;
   }
 
@@ -377,8 +412,11 @@ export class BookUI {
   placePicked() {
     const el = $('picked');
     if (el.hidden) return;
-    const box = this.app.reader.pickedBox();
-    if (!box) return;
+    const box = this.pickedIn.pickedBox();
+    // (the page is still coming down: it isn't seen before it knows where to stand)
+    el.style.visibility = box ? '' : 'hidden';
+    cancelAnimationFrame(this.placeT);
+    if (!box) return void (this.placeT = requestAnimationFrame(() => this.placePicked()));
     const w = el.offsetWidth;
     const h = el.offsetHeight;
     const W = window.innerWidth;
