@@ -1,5 +1,6 @@
 // A PDF, written by hand: pages of type, rules, ornaments and pictures. Each face goes in with only the sorts that were
 // used, and says what every sort stands for, so the book can be searched, marked and copied like any other.
+// (The dictionaries' text is read straight out of these files by js/dict/volume.js: who writes them otherwise has to look there.)
 
 const enc = new TextEncoder();
 /** How many numbers were none so far (for the tests: there must be no such). */

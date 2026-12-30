@@ -115,7 +115,7 @@ export function bring(d, step = null, first = null) {
       job.waiting.get(part)?.ok(blob);
     }
     // (an edition before this one is not wanted any more)
-    for (const k of await keys()) if (k.startsWith(`${AT}${d.id}/`) && !k.startsWith(`${AT}${d.id}/${d.v}/`)) store.dropFiles(k).catch(() => {}), have.delete(k);
+    for (const k of await store.fileKeys(`${AT}${d.id}/`)) if (!k.startsWith(`${AT}${d.id}/${d.v}/`)) store.dropFiles(k).catch(() => {}), have?.delete(k);
   })();
   job.done.catch((e) => {
     for (const w of job.waiting.values()) w.no(e);
@@ -140,6 +140,8 @@ export async function part(d, which, step = null) {
 }
 /** … only if it is here. */
 export const partHere = (d, which) => store.getFile(key(d, which)).catch(() => null);
+/** Something made of it on this device, kept beside its files (its text: search-worker.js), and thrown away with them. */
+export const keepPart = (d, which, blob) => store.putFile(key(d, which), blob);
 
 // ------------------------------------------------------------------ which suits a text
 const SCRIPTS = ['Latin', 'Greek', 'Cyrillic', 'Han', 'Hiragana', 'Katakana', 'Hangul', 'Arabic', 'Hebrew', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala', 'Thai', 'Lao', 'Tibetan', 'Myanmar', 'Khmer', 'Georgian', 'Armenian', 'Ethiopic', 'Coptic', 'Syriac', 'Gothic', 'Cherokee', 'Mongolian', 'Canadian_Aboriginal', 'Tifinagh', 'Thaana', 'Glagolitic', 'Runic', 'Cuneiform', 'Egyptian_Hieroglyphs', 'Javanese', 'Balinese', 'Avestan', 'Old_Persian', 'Ugaritic', 'Phoenician', 'Old_Italic', 'Linear_B', 'Meetei_Mayek', 'Ol_Chiki', 'Nko', 'Yi', 'Chakma', 'Ahom', 'New_Tai_Lue', 'Tai_Le', 'Tai_Tham', 'Tai_Viet', 'Caucasian_Albanian', 'Tangut', 'Kayah_Li', 'Cham', 'Buginese', 'Sundanese', 'Tagalog', 'Batak', 'Lepcha', 'Limbu', 'Lisu', 'Vai', 'Bamum', 'Adlam', 'Osage', 'Osmanya', 'Deseret', 'Shavian', 'Ogham', 'Old_Turkic', 'Old_Hungarian', 'Old_Permic', 'Manichaean', 'Mandaic', 'Samaritan', 'Imperial_Aramaic', 'Old_South_Arabian', 'Old_North_Arabian', 'Lycian', 'Lydian', 'Carian', 'Cypriot', 'Linear_A', 'Brahmi', 'Kharoshthi', 'Kaithi', 'Grantha', 'Tirhuta', 'Sharada', 'Siddham', 'Syloti_Nagri', 'Newa', 'Miao', 'Bopomofo', 'Hanunoo', 'Rejang', 'Saurashtra', 'Phags_Pa', 'Elbasan', 'Palmyrene', 'Nabataean'].map((s) => [s, new RegExp(`\\p{Script=${s}}`, 'u')]);

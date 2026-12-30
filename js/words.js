@@ -212,6 +212,18 @@ export class Words {
     return hits.length;
   }
 
+  /** How far the words have been gone through: 0 … 1. */
+  get gone() {
+    return this.text.ready ? 1 : this.text.done / this.meta.pages;
+  }
+  /** The words round a find, and what its place is called. */
+  round(h) {
+    return this.text.around(h);
+  }
+  placeOf(h) {
+    return this.pageName(h.n);
+  }
+
   endSearch() {
     if (!this.search) return;
     this.search = null;

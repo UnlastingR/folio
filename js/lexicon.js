@@ -12,6 +12,8 @@
 //
 // There are many (dict/library.js): each a list of words and one volume or several, every volume a PDF. Another volume, or
 // another dictionary, is another book: the one that lies there goes, and that one comes.
+//
+// Lying there alone it can be searched like any book, all its volumes (dict/search.js); a find in another volume opens that one.
 import * as THREE from 'three';
 import { clamp, easeInOutCubic } from './anim.js';
 import { SHELF_SCALE, bookDims } from './book3d.js';
@@ -19,6 +21,8 @@ import { lightUniforms } from './bookmats.js';
 import { Finder } from './dict/find.js';
 import { isGreek } from './dict/greek.js';
 import * as library from './dict/library.js';
+import { Searcher } from './dict/search.js';
+import { Volume } from './dict/volume.js';
 import { fromOf, onRight } from './leaves.js';
 import { reliefOf } from './paper.js';
 import { OpenBook } from './openbook.js';
@@ -28,7 +32,7 @@ import { openBookPdf, renderPageToCanvas } from './pdfdoc.js';
 import { Reader } from './reader.js';
 import { DEG } from './reader-common.js';
 import { SHELF_Z, Shelf } from './shelf.js';
-import { boxes, wordAt } from './text.js';
+import { boxes, readPage, wordAt } from './text.js';
 
 const LETTER = 20; // px: as large as an em of its print needs to be on the screen (CSS px)
 const AIR = 5; // mm left and right of the column you read
@@ -230,6 +234,11 @@ class LexiconReader extends Reader {
   liftPose(out) {
     return this.shelfPose(out);
   }
+  /** As close as it goes: four times what it opens at, as your book does. (It opens at a column, and that alone may be four times its page.) */
+  get closest() {
+    const { opens } = this.lexicon;
+    return opens ? Math.max(super.closest, 4 * opens) : 100;
+  }
   /** It comes gliding and slows down, and its cover goes over meanwhile. (The way it goes is a book's off the shelf: Reader.update.) */
   update(dt, time) {
     if (this.phase === 'opening') {
@@ -287,8 +296,63 @@ class LexiconReader extends Reader {
     return this.lexicon.docsOf(this.entry);
   }
   letDocsGo() {}
+  openText() {
+    super.openText();
+    // (what a search counts and what is marked have to be the same letters: volume.js)
+    if (this.lexicon.alone) this.text.doc = this.entry.words ||= new Volume(this.entry.blob);
+  }
   readText(doc) {
-    this.text.doc = doc; // (page by page, as it is wanted: not all of it)
+    this.text.doc ||= doc; // (page by page, as it is wanted: not all of it)
+  }
+  // a search goes through all the volumes, and outlasts the one that lies there: it is the lexicon's
+  get search() {
+    return this.lexicon.search;
+  }
+  set search(s) {}
+  get gone() {
+    return this.search && !this.search.over ? this.search.done : 1;
+  }
+  lookFor(q, again) {
+    if (!again || (this.search.lacks && this.search.over)) this.lexicon.lookFor(q);
+    this.markFinds();
+  }
+  endSearch() {
+    this.lexicon.endSearch();
+  }
+  findHere() {
+    const { vol } = this.entry;
+    const page = this.pageHere();
+    return Math.max(0, this.search.hits.findIndex((h) => h.vol > vol || (h.vol === vol && h.n >= page)));
+  }
+  goToFind(i) {
+    const f = this.search;
+    if (!f || !f.hits.length) return;
+    f.at = ((i % f.hits.length) + f.hits.length) % f.hits.length;
+    this.lexicon.toFind(f.hits[f.at]);
+    this.lexicon.app.ui.syncFinder();
+  }
+  round(h) {
+    return h.round;
+  }
+  /** The word it stands under; in the preface and the like, its heading. */
+  placeOf(h) {
+    return typeof h.k === 'number' ? this.lexicon.finder.get(h.k).word : h.k;
+  }
+  /** The finds on the pages about, and the word that was looked up. */
+  markFinds() {
+    if (!this.ink) return;
+    const { own, search: f } = this.lexicon;
+    const out = new Map(own ? [[own.n, own.boxes]] : []);
+    const lo = 2 * (this.fan ? this.fan.s1 : this.s) + this.d.from - 4;
+    const near = f ? f.hits.filter((h) => h.vol === this.entry.vol && h.n >= lo && h.n <= lo + 7) : [];
+    for (const n of new Set(near.map((h) => h.n))) {
+      const t = this.text.words(n, () => this.markFinds());
+      if (!t) continue;
+      const its = near.filter((h) => h.n === n).flatMap((h) => boxes(t, h.a, h.b).map((b) => ({ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, on: h === f.hits[f.at] })));
+      out.set(n, [...(out.get(n) || []), ...its]);
+    }
+    this.ink.setFinds(out);
+    this.app.invalidate();
   }
   saveSpread() {}
   noteTurn() {}
@@ -364,6 +428,10 @@ export class Lexicon {
     this.page = 0; // the PDF's page with it
     this.finders = new Map(); // dictionary's id → its words, unpacked (the last two)
     this.books = new Map(); // 'id/volume' → the book that volume is (the last three)
+    this.search = null; // what is looked for in all of it (dict/search.js), lying there alone
+    this.searcher = null;
+    this.own = null; // the mark over the word that was looked up: { n, boxes }
+    this.opens = 0; // the zoom it opens at
   }
 
   /** May a word be looked up at all? */
@@ -396,6 +464,7 @@ export class Lexicon {
   forget(dict) {
     const all = kept();
     if (all.def?.[dict.code] === dict.id) delete all.def[dict.code], keep(all);
+    if (this.searcher?.dict.id === dict.id) this.leaveSearch();
     this.finders.delete(dict.id);
     for (const [k, e] of [...this.books]) if (k.startsWith(dict.id + '/')) this.books.delete(k), e !== this.entry && this.unbind(e);
   }
@@ -503,7 +572,7 @@ export class Lexicon {
   /** What stands at a place of a dictionary, with all that is needed to open it there; null if somebody else has been quicker. */
   async made(dict, found, step) {
     const f = await this.finderOf(dict, step);
-    const p = f.place(found.places[found.i || 0]);
+    const p = found.spot || f.place(found.places[found.i || 0]);
     return { ...found, i: found.i || 0, dict, entry: await this.bookOf(dict, p.vol, step) };
   }
   get finder() {
@@ -554,7 +623,7 @@ export class Lexicon {
     else if (this.leaving || at.entry === this.entry) return;
     else {
       const f = this.finders.get(at.dict.id);
-      if (f) this.paint(this.pdfPage(f.place(at.places[at.i]), f.head), this.reader.fine, at.entry);
+      if (f) this.paint(this.pdfPage(at.spot || f.place(at.places[at.i]), f.head), this.reader.fine, at.entry);
     }
     if (this.early) await Promise.race([this.early.done.catch(() => {}), new Promise((ok) => setTimeout(ok, most))]);
   }
@@ -704,6 +773,8 @@ export class Lexicon {
   go(at) {
     // (the one that is just being put away has gone, then)
     if (this.leaving) this.light.within(() => this.reader.finishClose());
+    if (this.search && this.search.dict.id !== at.dict.id) this.endSearch();
+    if (!at.spot) this.near = 0;
     this.at = at;
     if (!this.on) this.bring();
     else if (at.entry !== this.entry) this.change();
@@ -714,8 +785,63 @@ export class Lexicon {
     keep({ ...all, at: { ...all.at, [at.dict.id]: at.places[at.i] } });
   }
 
+  /** The place it is open at: an entry's, or a find's (spot). */
   get here() {
-    return this.at && this.finder.place(this.at.places[this.at.i]);
+    return this.at && (this.at.spot || this.finder.place(this.at.places[this.at.i]));
+  }
+
+  // =============================================================== a search through all of it
+  lookFor(q) {
+    const { dict } = this.at;
+    const { ui } = this.app;
+    if (this.searcher?.dict.id !== dict.id) {
+      this.searcher?.leave();
+      this.searcher = new Searcher(dict, this.head, () => (this.reader.markFinds(), ui.onText()), (e) => ui.toast(navigator.onLine === false || /fetch|network|load/i.test(e.message) ? 'No connection' : e.message, 4000));
+    }
+    this.search = this.searcher.look(q, { vol: this.entry.vol, n: this.reader.pageHere() });
+  }
+  endSearch() {
+    if (!this.search) return;
+    this.search = null;
+    this.searcher.stop();
+    this.reader.markFinds();
+    this.app.ui.syncFinder();
+  }
+  /** … and nobody will ask any more. */
+  leaveSearch() {
+    const { ui } = this.app;
+    this.search = null;
+    this.searcher?.leave();
+    this.searcher = null;
+    if (this.alone && ui.panelMode === 'book') ui.closePanel();
+  }
+
+  /** To a find: its page, its column, its line, as it would open at an entry; in another volume, too. */
+  async toFind(h) {
+    const r = this.reader;
+    const { dict, places, i } = this.at;
+    const { head, finder } = this;
+    const turn = (this.turn = (this.turn || 0) + 1);
+    // (come closer by hand, one stays so from find to find)
+    if (Math.abs(r.zoomTarget / this.lies.zoomTarget - 1) > 0.02) this.near = (r.pageAt(r.side, r.zoomTarget).cm * r.d.Wp) / head.W;
+    const k = typeof h.k === 'number' ? h.k : places[i];
+    const v = head.vols[h.vol];
+    const spot = { ...finder.place(k), vol: h.vol, page: h.n - v.lead + v.from - 1, col: 0, line: 0 };
+    const at = await this.made(dict, { form: '', sure: false, places: [k], spot }).catch(() => null);
+    if (!at) return;
+    const { entry } = at;
+    const t = await readPage((entry.words ||= new Volume(entry.blob)), h.n, entry.d.Wp / entry.d.Hp).catch(() => null);
+    const [box] = t ? boxes(t, h.a, h.b) : [];
+    if (box) {
+      const [inner, wide, gut] = head.x;
+      const x0 = onRight(entry.d.from, h.n) ? inner : 1 - inner - 2 * wide - gut;
+      spot.col = +(box.x0 > x0 + wide + gut / 2);
+      spot.line = (box.line.base - head.top) / head.line - (head.opens.includes(spot.page) ? head.open : 0);
+    }
+    if (this.on && turn === this.turn) await this.painted(at);
+    if (!this.on || this.leaving || turn !== this.turn) return;
+    if (!this.at.spot) this.remember(); // (back to there: not to each find on the way)
+    this.go(at);
   }
 
   /** It comes in, and your book moves over. */
@@ -742,6 +868,7 @@ export class Lexicon {
   bringAlone() {
     const { app, desk } = this;
     app.clearPeek();
+    this.app.bookcase.drop1();
     this.on = this.alone = true;
     this.entry = this.at.entry;
     this.from = 'below';
@@ -857,7 +984,7 @@ export class Lexicon {
     const side = r.sideWith(n);
     const mm = head.W;
     const page = part.w / (mm + 8); // px a mm, if all of the page is to be seen; if its letters are large enough so
-    const per = Math.min(this.largest, this.alone && page * head.em > 0.7 * LETTER ? page : part.w / (col * mm + 2 * AIR));
+    const per = this.near || Math.min(this.largest, this.alone && page * head.em > 0.7 * LETTER ? page : part.w / (col * mm + 2 * AIR));
     // from its own left edge, of its width
     const x0 = side ? inner : 1 - inner - 2 * col - gut;
     const a = x0 + p.col * (col + gut);
@@ -871,7 +998,10 @@ export class Lexicon {
     // (a word at the foot of its page stands lower: there is nothing to see below)
     const tall = part.h / per / head.H;
     const v = Math.max(0.5 * tall - 0.02, Math.min(line + (0.5 - DOWN) * tall, 1.02 - 0.5 * tall));
+    const { opens } = this;
+    this.opens = 0; // (as large as it has to be)
     r.toSpot({ side, u, v, cm: (per * mm) / r.d.Wp }, true);
+    this.opens = (this.near && opens) || r.zoomTarget;
     this.spotAt = { side, a, b: a + col };
     this.keepLying();
     this.centre();
@@ -902,7 +1032,8 @@ export class Lexicon {
   mark(n, a, line) {
     const r = this.reader;
     if (!r.ink) return;
-    r.ink.setFinds(new Map());
+    this.own = null;
+    r.markFinds();
     if (!this.at.sure) return; // (it isn't in it: here it would stand)
     const go = (t) => {
       if (!r.active || !r.ink || this.page !== n) return;
@@ -916,8 +1047,8 @@ export class Lexicon {
       const l = (own.length ? own : near.filter((q) => Math.abs(q.base - line) < 0.006)).sort((p, q) => by(p) - by(q))[0];
       const w = l && (wordAt(t, l.a) || [l.a, l.a + 1]);
       if (!w) return;
-      r.ink.setFinds(new Map([[n, boxes(t, w[0], w[1]).map((b) => ({ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, on: true }))]]));
-      this.desk.invalidate();
+      this.own = { n, boxes: boxes(t, w[0], w[1]).map((b) => ({ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, on: true })) };
+      r.markFinds();
     };
     const t = r.text && r.text.words(n, go);
     if (t) go(t);
@@ -948,6 +1079,7 @@ export class Lexicon {
     const { app } = this;
     app.reader.dropPicked();
     this.leaving = true;
+    this.leaveSearch();
     if (this.alone) app.ui.setConsulting(false);
     this.light.within(() => {
       const r = this.reader;
@@ -980,6 +1112,7 @@ export class Lexicon {
     this.k = this.t = 0;
     this.app.lamps.group.position.set(0, 0, 0);
     this.app.camera.clearViewOffset();
+    this.leaveSearch();
     if (this.alone && !this.leaving) this.app.ui.setConsulting(false);
     if (this.on) this.light.within(() => this.reader.finishClose());
   }
@@ -1141,9 +1274,19 @@ export class Lexicon {
   }
 
   key(e) {
+    if (e.ctrlKey || e.metaKey) {
+      if (!this.search || e.key.toLowerCase() !== 'g') return false;
+      this.reader.nextFind(e.shiftKey ? -1 : 1);
+      return true;
+    }
     if (e.key === 'Escape') {
       if (this.reader.picked) this.reader.dropPicked();
+      else if (this.search) this.endSearch();
       else this.putAway();
+      return true;
+    }
+    if (this.search && (e.key === 'Enter' || e.key === 'F3')) {
+      this.reader.nextFind(e.shiftKey ? -1 : 1);
       return true;
     }
     if (e.key === 'Backspace') {

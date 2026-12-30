@@ -1,4 +1,5 @@
-// An open book's own panel: a search through its words, its contents, small pictures of its pages, and your notes in it.
+// An open book's own panel: a search through its words, its contents, small pictures of its pages, and your notes in it. (A
+// dictionary that lies on the desk by itself has the search, too, and nothing else of it.)
 // And two small things over the page: the finds to step through, and what can be done with words picked up.
 import { ICON, nameIt } from './icons.js';
 import { clamp } from './anim.js';
@@ -10,13 +11,14 @@ import { clearing, $, esc, field, typing } from './ui-common.js';
 import { wordsUnder } from './words.js';
 
 const AT_ONCE = 120; // rows of finds laid out at a time
+const howMany = (s) => `${s.hits.length}${s.more ? '+' : ''}`;
 
 export class BookUI {
   initBook() {
     $('find-btn').addEventListener('click', () => this.openSearch());
-    $('find-prev').addEventListener('click', () => this.app.reader.nextFind(-1));
-    $('find-next').addEventListener('click', () => this.app.reader.nextFind(1));
-    $('find-end').addEventListener('click', () => this.app.reader.endSearch());
+    $('find-prev').addEventListener('click', () => this.searched.nextFind(-1));
+    $('find-next').addEventListener('click', () => this.searched.nextFind(1));
+    $('find-end').addEventListener('click', () => this.searched.endSearch());
     $('find-what').addEventListener('click', () => this.openSearch());
     this.pickedIn = this.app.reader; // whose words the small bar is for: your book's or the lexicon's
     $('lexicon-bar').addEventListener('click', (e) => {
@@ -80,10 +82,15 @@ export class BookUI {
     }
   }
 
+  /** Whose words are searched: your book's, or the dictionary's that lies there alone. */
+  get searched() {
+    const { lexicon, reader } = this.app;
+    return lexicon.on && lexicon.alone && !lexicon.leaving ? lexicon.reader : reader;
+  }
+
   /** The loupe: through the open book, or on the shelf through all of them. */
   openSearch(q = null) {
-    const r = this.app.reader;
-    if (!r.isOpen) {
+    if (!this.searched.isOpen) {
       if (this.panelMode !== 'index') this.openIndex();
       $('f-books').focus();
       return;
@@ -104,6 +111,7 @@ export class BookUI {
     const { app } = this;
     const r = app.reader;
     const { meta } = r;
+    if (this.searched !== r) return this.openWords();
     const outline = (r.outline || meta.outline || []).slice(0, 400);
     const page = r.pageHere();
     let here = -1;
@@ -123,31 +131,12 @@ export class BookUI {
       field('f-q', 'Search in this book', finding && r.search ? r.search.q : ''),
     );
     this.panel.setAttribute('aria-label', meta.title);
-    const f = $('f-q');
-    clearing(f);
-    let wait = 0;
-    f.addEventListener('input', () => {
-      clearTimeout(wait);
-      wait = setTimeout(() => this.runSearch(), 90);
-    });
-    typing(f, () => {
-      clearTimeout(wait);
-      this.runSearch();
-      const s = r.search;
-      if (!s || !s.hits.length) return;
-      this.closePanel();
-      r.goToFind(s.at < 0 ? r.findHere() : s.at + 1);
-    });
+    this.readyField(body);
     body.querySelector('[data-act="all"]').addEventListener('click', () => this.openIndex());
     body.addEventListener('click', this.goInBook ??= (e) => {
       if (this.panelMode !== 'book') return;
-      const b = e.target.closest('[data-page], [data-find]');
+      const b = e.target.closest('[data-page]');
       if (!b) return;
-      if (b.dataset.find) {
-        this.closePanel();
-        app.reader.goToFind(+b.dataset.find);
-        return;
-      }
       const p = parseInt(b.dataset.page, 10);
       if (!p) return;
       this.closePanel();
@@ -170,9 +159,47 @@ export class BookUI {
     this.syncFinder();
   }
 
+  /** A dictionary's: all there is in it is a search away. */
+  openWords() {
+    const { lexicon } = this.app;
+    const body = this.openPanel('book', '', '<div class="meter" id="f-way" hidden><i></i></div><div id="f-finds" hidden></div><div id="f-rest"></div>', field('f-q', 'Search in this dictionary', lexicon.search ? lexicon.search.q : ''));
+    this.panel.setAttribute('aria-label', lexicon.at.dict.label);
+    this.readyField(body);
+    if (lexicon.search) this.runSearch();
+    this.syncFinder();
+  }
+
   // ------------------------------------------------------------------ the search
+  /** What is typed is looked for; Enter goes to the find that comes next, a tap to that one. */
+  readyField(body) {
+    const f = $('f-q');
+    clearing(f);
+    let wait = 0;
+    f.addEventListener('input', () => {
+      clearTimeout(wait);
+      wait = setTimeout(() => this.runSearch(), 90);
+    });
+    typing(f, () => {
+      clearTimeout(wait);
+      this.runSearch();
+      const r = this.searched;
+      const s = r.search;
+      if (s && s.dict && !s.over && s.at < 0 && s.hits.length === s.before) return void (s.go = true); // (it is still on its way: onText)
+      if (!s || !s.hits.length) return;
+      this.closePanel();
+      r.goToFind(s.at < 0 ? r.findHere() : s.at + 1);
+    });
+    body.addEventListener('click', this.goToHit ??= (e) => {
+      const b = this.panelMode === 'book' && e.target.closest('[data-find]');
+      if (!b) return;
+      this.closePanel();
+      const r = this.searched;
+      r.goToFind(+b.dataset.find + (r.search.before || 0));
+    });
+  }
+
   runSearch() {
-    const r = this.app.reader;
+    const r = this.searched;
     const f = $('f-q');
     if (!f || !r.text) return;
     const q = f.value.trim();
@@ -183,76 +210,104 @@ export class BookUI {
 
   /** The finds, each in the words around it; the list opens at your place. */
   showFinds(keep = false) {
-    const r = this.app.reader;
+    const r = this.searched;
     const box = $('f-finds');
     if (!box) return;
-    const { search: s, text } = r;
+    const { search: s, text, gone } = r;
     $('f-rest').hidden = !!s;
     box.hidden = !s;
     const n = this.panel.querySelector('.find .n');
-    n.textContent = s && (s.hits.length || text.ready) ? s.hits.length : '';
+    n.textContent = s && (s.hits.length || gone === 1) ? howMany(s) : '';
     const way = $('f-way');
-    way.hidden = !s || text.ready;
-    way.firstElementChild.style.width = `${(100 * text.done) / r.meta.pages}%`;
+    way.hidden = !s || gone === 1;
+    way.firstElementChild.style.width = `${100 * gone}%`;
     if (!s) return;
+    if (keep && this.findsGrow && this.findsGrow(s)) return;
+    this.findsGrow = null;
+    if (s.dict) keep = false;
     if (!s.hits.length) {
       box.innerHTML = text.ready && text.empty ? '<p class="quiet">This scan has pictures of its pages, but no words to search.</p>' : '';
       return;
     }
+    // (a dictionary's are counted from where the search began: those before it may still be coming)
+    let before = s.before || 0;
     const row = (h, i) => {
-      const [a, b, c] = text.around(h);
-      return `<li><button type="button" data-find="${i}"${i === s.at ? ' class="here"' : ''}><span class="w">${a ? '… ' : ''}${esc(a)}<b>${esc(b)}</b>${esc(c)}</span><span class="n">${esc(r.pageName(h.n))}</span></button></li>`;
+      const [a, b, c] = r.round(h);
+      return `<li><button type="button" data-find="${i - before}"${i === s.at ? ' class="here"' : ''}><span class="w">${a ? '… ' : ''}${esc(a)}<b>${esc(b)}</b>${esc(c)}</span><span class="${s.dict ? 'n of' : 'n'}">${esc(r.placeOf(h))}</span></button></li>`;
     };
-    const from = keep && this.findsFrom != null ? this.findsFrom : Math.max(0, (s.at >= 0 ? s.at : r.findHere()) - 30);
+    let from = keep && this.findsFrom != null ? this.findsFrom : Math.max(0, (s.at >= 0 ? s.at : r.findHere()) - 30);
     this.findsFrom = from;
     let to = Math.min(s.hits.length, from + AT_ONCE);
     const rows = (a, b) => s.hits.slice(a, b).map((h, k) => row(h, a + k)).join('');
     const top = this.panelBody.scrollTop;
-    box.innerHTML = `${from ? `<button type="button" class="btn more" aria-label="The ones before">${ICON.up}</button>` : ''}<ul class="rows finds">${rows(from, to)}</ul><i class="end"></i>`;
+    box.innerHTML = `<button type="button" class="btn more" aria-label="The ones before">${ICON.up}</button><ul class="rows finds">${rows(from, to)}</ul><i class="end"></i>`;
     const list = box.querySelector('ul');
-    const before = box.querySelector('.more');
-    if (before)
-      before.addEventListener('click', (e) => {
-        e.stopPropagation();
-        before.remove();
-        const h = list.scrollHeight;
-        list.insertAdjacentHTML('afterbegin', rows(0, from));
-        this.panelBody.scrollTop += list.scrollHeight - h;
-      });
+    const up = box.querySelector('.more');
+    const end = box.querySelector('.end');
+    up.hidden = !from;
+    up.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const was = from;
+      from = Math.max(0, from - 2000);
+      up.hidden = !from;
+      const h = list.scrollHeight;
+      list.insertAdjacentHTML('afterbegin', rows(from, was));
+      this.panelBody.scrollTop += list.scrollHeight - h;
+    });
+    const more = () => {
+      if (to >= s.hits.length) return;
+      list.insertAdjacentHTML('beforeend', rows(to, to + AT_ONCE));
+      to = Math.min(s.hits.length, to + AT_ONCE);
+    };
     this.findsMore && this.findsMore.disconnect();
-    this.findsMore = new IntersectionObserver(
-      (all) => {
-        if (!all.some((x) => x.isIntersecting) || to >= s.hits.length) return;
-        list.insertAdjacentHTML('beforeend', rows(to, to + AT_ONCE));
-        to = Math.min(s.hits.length, to + AT_ONCE);
-      },
-      { root: this.panelBody, rootMargin: '400px' },
-    );
-    this.findsMore.observe(box.querySelector('.end'));
+    this.findsMore = new IntersectionObserver((all) => all.some((x) => x.isIntersecting) && more(), { root: this.panelBody, rootMargin: '400px' });
+    this.findsMore.observe(end);
+    // a dictionary's go on coming, some of them before these: what is on the list stays where it is
+    if (s.dict)
+      this.findsGrow = (now) => {
+        if (now !== s || !list.isConnected) return false;
+        const by = s.before - before;
+        before += by;
+        from += by;
+        to += by;
+        const h = list.offsetTop;
+        up.hidden = !from;
+        this.panelBody.scrollTop += list.offsetTop - h;
+        if (end.getBoundingClientRect().top < this.panelBody.getBoundingClientRect().bottom + 400) more();
+        return true;
+      };
     if (keep) this.panelBody.scrollTop = top;
     else {
       const i = s.at >= 0 ? s.at : r.findHere();
       this.panelBody.scrollTop = 0;
-      if (i > 2) list.querySelector(`[data-find="${i}"]`).scrollIntoView({ block: 'start' });
+      if (i > 2) list.querySelector(`[data-find="${i - before}"]`).scrollIntoView({ block: 'start' });
     }
   }
 
   /** More of the book has been read. */
   onText() {
-    if (this.panelMode === 'book' && this.app.reader.search) this.showFinds(true);
+    const r = this.searched;
+    const s = r.search;
+    if (s && s.go && (s.over || s.hits.length > s.before)) {
+      // (Enter was pressed before there was any)
+      s.go = false;
+      if (this.panelMode === 'book' && s.hits.length) this.closePanel(), r.goToFind(r.findHere());
+    }
+    if (this.panelMode === 'book' && s) this.showFinds(true);
     this.syncFinder();
   }
 
   /** The finds to step through, over the page while the panel is shut. */
   syncFinder() {
-    const r = this.app.reader;
+    const r = this.searched;
     const s = r.isOpen && r.phase !== 'closing' ? r.search : null;
     const on = !!(s && this.panelMode !== 'book');
     $('finder').hidden = !on;
     $('bar-name').hidden = on || !$('bar-name').textContent;
     if (!on) return;
-    $('find-what').innerHTML = `<span>${esc(s.q)}</span><small>${s.at >= 0 ? `${s.at + 1} / ` : ''}${s.hits.length}</small>`;
-    nameIt($('find-what'), `${s.q}: ${s.at >= 0 ? `${s.at + 1} of ` : ''}${s.hits.length}`);
+    const ring = s.dict && !s.over ? `<i class="ring" style="--p:${Math.round(100 * s.done)}"></i>` : '';
+    $('find-what').innerHTML = `<span>${esc(s.q)}</span><small>${s.at >= 0 ? `${s.at + 1} / ` : ''}${howMany(s)}</small>${ring}`;
+    nameIt($('find-what'), `${s.q}: ${s.at >= 0 ? `${s.at + 1} of ` : ''}${howMany(s)}`);
     for (const id of ['find-prev', 'find-next']) $(id).disabled = !s.hits.length;
   }
 
